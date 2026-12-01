@@ -122,7 +122,9 @@ The default configuration is for a Kubernetes gateway. Supply the deployment var
 | `API_KEY` | Required SUSE Observability API key; sent in the OTLP authorization header |
 | `K8S_CLUSTER_NAME` | `local`; set this to the actual cluster name |
 | `SUSE_AI_NAMESPACE` | `suse-private-ai`; application discovery and explicitly configured product namespace |
-| `OTLP_ENDPOINT` | Defaults to `suse-observability-otel-collector.suse-observability.svc.cluster.local:4317` for gRPC. The HTTP profile requires an HTTPS base URL. |
+| `OTLP_ENDPOINT` | gRPC host and port. Defaults to `suse-observability-otel-collector.suse-observability.svc.cluster.local:4317`. |
+| `OTLP_HTTP_ENDPOINT` | Required when loading `otlp-http.yaml`. Set the HTTPS base URL of the OTLP gateway. |
+| `OTLP_HTTP_CA_FILE` | Optional path to a PEM certificate-authority bundle mounted in the Collector container. When unset, the exporter uses system trust. |
 | `OTLP_INSECURE` | gRPC only. Defaults to `true` for the in-cluster plaintext endpoint. Set to `false` for gRPC with TLS. |
 | `VLLM_METRICS_PORT` | `8000`; discovered vLLM service port |
 | `GPU_NAMESPACE` / `GPU_METRICS_PORT` | `gpu-operator` / `9400`; DCGM exporter discovery |
@@ -136,8 +138,10 @@ The collector exposes OTLP on **4317** (gRPC) and **4318** (HTTP), Jaeger on **1
 ### Export over OTLP/HTTP
 
 gRPC is the default. To switch an existing base + Milvus deployment to HTTP,
-append the bundled profile to `command.extraArgs` and set or update `OTLP_ENDPOINT`
+append the bundled profile to `command.extraArgs` and set `OTLP_HTTP_ENDPOINT`
 in `extraEnvs`. Keep your existing `API_KEY` Secret reference and other list entries.
+The HTTPS gateway address depends on the installation, so the profile requires
+an explicit URL and the Collector reports a configuration error if it is missing.
 
 ```diff
  command:
@@ -151,14 +155,20 @@ in `extraEnvs`. Keep your existing `API_KEY` Secret reference and other list ent
        secretKeyRef:
          name: suse-observability-credentials
          key: api-key
-+  - name: OTLP_ENDPOINT
++  - name: OTLP_HTTP_ENDPOINT
 +    value: https://otlp.example.com
 ```
 
 `https://otlp.example.com:443` also works. The exporter verifies the server
 certificate, sends protobuf with the existing `SUSEObservability` authorization
 header, and appends `/v1/traces`, `/v1/metrics`, or `/v1/logs` to the base URL
-for every enabled profile.
+for every enabled profile. If your gateway uses a private CA, mount its PEM
+bundle in the Collector and set `OTLP_HTTP_CA_FILE` to the mounted path. Use
+the DNS name on the gateway certificate.
+
+Custom pipelines that name the `otlp` exporter continue to use the gRPC
+destination in `OTLP_ENDPOINT`. If you tested an earlier revision of this
+profile, move the HTTPS URL from `OTLP_ENDPOINT` to `OTLP_HTTP_ENDPOINT`.
 
 ## Telemetry behavior
 

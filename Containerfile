@@ -54,7 +54,7 @@ RUN --mount=type=bind,source=tests/fixtures/litellm-metrics-key,target=/etc/lite
     ["/otelcol/otelcol-custom", "validate", "--config=/otelcol/collector-config.yaml", "--config=/otelcol/kubeflow.yaml"]
 RUN --mount=type=bind,source=tests/fixtures/litellm-metrics-key,target=/etc/litellm-metrics/key \
     ["/otelcol/otelcol-custom", "validate", "--config=/otelcol/collector-config.yaml", "--config=/otelcol/litellm-receiver.yaml", "--config=/otelcol/ollama-runtime.yaml", "--config=/otelcol/workload-probes.yaml", "--config=/otelcol/milvus.yaml", "--config=/otelcol/qdrant.yaml", "--config=/otelcol/opensearch.yaml", "--config=/otelcol/kubeflow.yaml"]
-ARG OTLP_ENDPOINT=https://otlp.example.com
+ARG OTLP_HTTP_ENDPOINT=https://otlp.example.com
 RUN ["/otelcol/otelcol-custom", "validate", "--config=/otelcol/collector-config.yaml", "--config=/otelcol/milvus.yaml", "--config=/otelcol/otlp-http.yaml"]
 
 ENTRYPOINT ["/otelcol/otelcol-custom"]

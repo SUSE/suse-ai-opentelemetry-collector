@@ -85,7 +85,8 @@ class ProfileIntegration(unittest.TestCase):
                        GPU_NAMESPACE='gpu-test', OTEL_RESOURCE_ATTRIBUTES='', OTLP_INSECURE='true',
                        KUBEFLOW_METRICS_TOKEN_FILE=str(ROOT / 'tests/fixtures/litellm-metrics-key'),
                        LITELLM_METRICS_KEY_FILE=str(ROOT / 'tests/fixtures/litellm-metrics-key'))
-        cls.env.pop('OTLP_ENDPOINT', None)
+        for name in ('OTLP_ENDPOINT', 'OTLP_HTTP_ENDPOINT', 'OTLP_HTTP_CA_FILE'):
+            cls.env.pop(name, None)
         cls.base = yaml.safe_load((ROOT / 'collector-config.yaml').read_text())
 
     def command(self, action, profiles):
@@ -96,7 +97,9 @@ class ProfileIntegration(unittest.TestCase):
         self.assertEqual(pipelines['metrics/export']['receivers'], ['forward/metrics'])
         for name, pipeline in pipelines.items():
             if name == 'traces':
-                expected = [exporter, 'span_metrics', 'service_graph/suse_ai', 'count/suse_ai_clients']
+                base_exporters = self.base['service']['pipelines']['traces']['exporters']
+                self.assertIn('otlp', base_exporters)
+                expected = [exporter if e == 'otlp' else e for e in base_exporters]
             elif name.startswith('metrics') and name != 'metrics/export':
                 expected = ['forward/metrics']
             else:
@@ -195,17 +198,23 @@ class ProfileIntegration(unittest.TestCase):
             self.assert_export_routes(pipelines, transport)
             for pipeline in pipelines.values():
                 del pipeline['exporters']
-            exporter = config.pop('exporters')[transport]
+            exporter = config['exporters'][transport]
+            if transport == 'otlp_http':
+                del config['exporters']['otlp_http']
             return config, exporter
 
         litellm_profiles = LITELLM_MODES[1:]
         bundles = [()] + [(profile,) for profile in (*PROFILES, *litellm_profiles)]
         bundles.extend((*PROFILES, mode) for mode in litellm_profiles)
         for profiles in bundles:
-            expected, _ = resolved(profiles, self.env, 'otlp')
-            for endpoint in ('https://otlp.example.com', 'https://otlp.example.com:443'):
+            grpc_env = dict(self.env, OTLP_ENDPOINT='grpc.example.com:443')
+            expected, _ = resolved(profiles, grpc_env, 'otlp')
+            for endpoint, ca_file in (('https://otlp.example.com', ''),
+                                      ('https://otlp.example.com:443', '/etc/otel/tenant-ca.pem')):
                 with self.subTest(profiles=profiles, endpoint=endpoint):
-                    env = dict(self.env, OTLP_ENDPOINT=endpoint)
+                    env = dict(grpc_env, OTLP_HTTP_ENDPOINT=endpoint)
+                    if ca_file:
+                        env['OTLP_HTTP_CA_FILE'] = ca_file
                     actual, exporter = resolved((*profiles, 'otlp-http.yaml'), env, 'otlp_http')
                     # Also checks that HTTP alone adds no product pipelines, receivers or peer hooks.
                     self.assertEqual(actual, expected)
@@ -214,10 +223,18 @@ class ProfileIntegration(unittest.TestCase):
                     self.assertEqual(exporter['headers'], [
                         {'name': 'Authorization', 'value': 'SUSEObservability ' + self.env['API_KEY']}])
                     tls = exporter.get('tls', {})
+                    self.assertEqual(tls.get('ca_file', ''), ca_file)
                     self.assertFalse(tls.get('insecure'))
                     self.assertFalse(tls.get('insecure_skip_verify'))
                     for signal in ('traces', 'metrics', 'logs'):
                         self.assertFalse(exporter[signal + '_endpoint'])
+
+    def test_http_profile_requires_its_own_endpoint(self):
+        env = dict(self.env, OTLP_ENDPOINT='grpc.example.com:4317')
+        result = subprocess.run(self.command('validate', ['otlp-http.yaml']), env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('at least one endpoint must be specified', result.stderr)
 
     def test_missing_metrics_key_fails_closed(self):
         env = dict(self.env, LITELLM_METRICS_KEY_FILE=str(self.directory / 'not-mounted'))

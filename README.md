@@ -166,9 +166,12 @@ for every enabled profile. If your gateway uses a private CA, mount its PEM
 bundle in the Collector and set `OTLP_HTTP_CA_FILE` to the mounted path. Use
 the DNS name on the gateway certificate.
 
-Custom pipelines that name the `otlp` exporter continue to use the gRPC
-destination in `OTLP_ENDPOINT`. If you tested an earlier revision of this
-profile, move the HTTPS URL from `OTLP_ENDPOINT` to `OTLP_HTTP_ENDPOINT`.
+Set `exporters: [forward/metrics]` on a custom metrics pipeline to follow
+the bundled export route. It uses gRPC by default and switches to HTTP when
+you load `otlp-http.yaml`. Custom pipelines that name the `otlp` exporter
+continue to use the gRPC destination in `OTLP_ENDPOINT`.
+If you tested an earlier revision of this profile, move the HTTPS URL from
+`OTLP_ENDPOINT` to `OTLP_HTTP_ENDPOINT`.
 
 ## Telemetry behavior
 

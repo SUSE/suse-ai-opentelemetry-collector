@@ -20,6 +20,9 @@ command:
     # - --config=/otelcol/kubeflow.yaml
     # - --config=/otelcol/ollama-runtime.yaml
     # - --config=/otelcol/workload-probes.yaml
+    # HTTPS export requires a newer image than 0.165.0 that bundles this profile.
+    # Set OTLP_HTTP_ENDPOINT below when enabling it.
+    # - --config=/otelcol/otlp-http.yaml
 podSecurityContext:
   runAsUser: 10001
   runAsGroup: 10001
@@ -44,6 +47,11 @@ extraEnvs:
         key: api-key
   - name: K8S_CLUSTER_NAME
     value: my-cluster
+  # - name: OTLP_HTTP_ENDPOINT
+  #   value: https://otlp.example.com
+  # For a private CA, mount the PEM bundle read-only at the path you specify.
+  # - name: OTLP_HTTP_CA_FILE
+  #   value: /etc/otel/certs/ca.pem
   - name: LITELLM_NAMESPACE
     value: suse-private-ai
   - name: LITELLM_K8S_SERVICE_NAME

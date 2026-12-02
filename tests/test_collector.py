@@ -171,6 +171,7 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
         config['connectors']['span_metrics']['metrics_flush_interval'] = '1s'
         config["exporters"] = {}
         cls.outputs = {}
+        # Keep producer-level captures for diagnosis alongside the shared metrics exporter.
         for name, pipeline in config["service"]["pipelines"].items():
             pipeline["receivers"] = [r for r in pipeline["receivers"] if r != "jaeger"]
             if name == "metrics/elasticsearch":
@@ -179,7 +180,12 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
             path = cls.directory / (name.replace("/", "_") + ".jsonl")
             cls.outputs[name] = path
             config["exporters"][destination] = {"path": str(path), "format": "json", "flush_interval": "100ms"}
-            pipeline["exporters"] = [destination if e == "otlp" else e for e in pipeline["exporters"]]
+            pipeline["exporters"] = [
+                destination if exporter == "otlp" else exporter
+                for exporter in pipeline["exporters"]
+            ]
+            if "forward/metrics" in pipeline["exporters"]:
+                pipeline["exporters"].append(destination)
         config_path = cls.directory / "config.yaml"
         config_path.write_text(yaml.safe_dump(config, sort_keys=False))
         cls.log_path = cls.directory / "collector.log"
@@ -200,7 +206,7 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
     def test_litellm_scrapes_keep_real_replicas_and_guardrail_labels(self):
         def guardrails():
             result = {}
-            for resource in self.resources("metrics/litellm", "resourceMetrics"):
+            for resource in self.resources("metrics/export", "resourceMetrics"):
                 attrs = unpack(resource["resource"]["attributes"])
                 for scope in resource.get("scopeMetrics", []):
                     for metric in scope.get("metrics", []):
@@ -271,6 +277,8 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
         return result
 
     def signal_resources(self, signal, key):
+        if signal == "metrics":
+            return self.resources("metrics/export", key)
         return [row for pipeline in self.outputs if pipeline.split("/")[0] == signal
                 for row in self.resources(pipeline, key)]
 
@@ -325,7 +333,7 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
                       "timeUnixNano": str(time.time_ns()), "asInt": "4"}]}}]}]}]}
         self.send("metrics", data)
         self.wait_for(lambda: any(m['name'] == 'gen_ai.client.token.usage'
-                      for r in self.resources('metrics', 'resourceMetrics')
+                      for r in self.signal_resources('metrics', 'resourceMetrics')
                       for scope in r['scopeMetrics'] for m in scope['metrics']),
                       'OTLP token metrics')
         rows = self.signal_resources("metrics", "resourceMetrics")

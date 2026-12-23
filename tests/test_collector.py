@@ -509,15 +509,26 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
         self.assertTrue(any(c.get('client') == 'relation-client' and c.get('server') == 'relation-server'
                         and c['client_service.namespace'] == 'front' and c['server_service.namespace'] == 'back'
                         for c in calls), calls)
-        def durations():
-            return [m for row in self.resources('metrics', 'resourceMetrics')
-                    if unpack(row.get('resource', {}).get('attributes', [])).get('service.name') == 'relation-client'
-                    for scope in row['scopeMetrics'] for m in scope['metrics']
-                    if m['name'] == 'otel_span.duration']
-        duration = self.wait_for(durations, 'duration histogram')[0]
-        self.assertEqual(duration['unit'], 's')
-        self.assertAlmostEqual(duration['histogram']['dataPoints'][0]['sum'], 0.1)
-        labels = unpack(duration['histogram']['dataPoints'][0]['attributes'])
+
+        def recorded_duration():
+            # A cumulative histogram can emit a zero baseline before its first observation.
+            for row in self.resources('metrics', 'resourceMetrics'):
+                if unpack(row.get('resource', {}).get('attributes', [])).get('service.name') != 'relation-client':
+                    continue
+                for scope in row['scopeMetrics']:
+                    for metric in scope['metrics']:
+                        if metric['name'] != 'otel_span.duration':
+                            continue
+                        for point in metric['histogram']['dataPoints']:
+                            if int(point.get('count', 0)) > 0:
+                                return metric['unit'], point
+            return None
+
+        unit, point = self.wait_for(recorded_duration, 'non-empty relation-client duration histogram')
+        self.assertEqual(unit, 's')
+        self.assertEqual(int(point['count']), 1)
+        self.assertAlmostEqual(point['sum'], 0.1)
+        labels = unpack(point['attributes'])
         self.assertEqual(labels['service.namespace'], 'front')
         self.assertEqual(labels['service.instance.id'], 'client-1')
         time.sleep(3)  # Observe multiple idle service-graph flushes.

@@ -82,18 +82,18 @@ go build -mod=readonly -o otelcol-custom .
 ./otelcol-custom --version
 ```
 
-The distribution version is `0.165.0`, using the upstream 0.165.0 Kubernetes
+The distribution version is `0.167.0`, using the upstream 0.167.0 Kubernetes
 distribution and Elasticsearch receiver. It is set in `builder-config.yaml`
 and embedded in the generated executable.
 
-To regenerate it from the manifest, install `go.opentelemetry.io/collector/cmd/builder@v0.165.0` and run `builder --config builder-config.yaml` from the repository root.
+To regenerate it from the manifest, install `go.opentelemetry.io/collector/cmd/builder@v0.167.0` and run `builder --config builder-config.yaml` from the repository root.
 
 ### Updating components
 
 The script [`scripts/update-collector.sh`](scripts/update-collector.sh) downloads the official K8s and contrib manifests from the selected release tag, merges in the Elasticsearch receiver and local Topology exporter, then regenerates, builds, and validates the distribution. It requires Go, curl, jq, and Mike Farah's yq v4.
 
 ```bash
-bash scripts/update-collector.sh v0.165.0
+bash scripts/update-collector.sh v0.167.0
 ```
 
 Omit the tag to select the latest stable release. If the new release needs a newer Go version than the Containerfile provides, the update fails with a message to update the build image before publishing.

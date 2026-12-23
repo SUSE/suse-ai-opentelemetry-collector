@@ -522,6 +522,7 @@ class CollectorIntegration(IdentityCases, unittest.TestCase):
                         for point in metric['histogram']['dataPoints']:
                             if int(point.get('count', 0)) > 0:
                                 return metric['unit'], point
+            return None
 
         unit, point = self.wait_for(recorded_duration, 'non-empty relation-client duration histogram')
         self.assertEqual(unit, 's')

@@ -32,6 +32,20 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def unexpected_log(line):
+    if 'Failed to scrape' in line or 'connection refused' in line or '"level":"error"' in line:
+        return True
+    if '"level":"warn"' not in line:
+        return False
+    record = json.loads(line)
+    message = record.get('msg', '')
+    # Keep the startup deprecation visible without treating it as a discovery failure.
+    batch_notice = (record.get('otelcol.component.id') == 'batch'
+                    and record.get('otelcol.component.kind') == 'processor'
+                    and message.startswith('The batch processor is deprecated.'))
+    return 'alias is deprecated' not in message and not batch_notice
+
+
 class EmptyKubernetes(BaseHTTPRequestHandler):
     """Kubernetes list/watch API with no products, pods, Services or Endpoints."""
     requests = []
@@ -248,6 +262,19 @@ class ProfileIntegration(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_batch_notice_does_not_hide_discovery_failures(self):
+        def log(level='warn', component='batch', message='The batch processor is deprecated.'):
+            return json.dumps({'level': level, 'otelcol.component.id': component,
+                               'otelcol.component.kind': 'processor', 'msg': message},
+                              separators=(',', ':'))
+
+        self.assertFalse(unexpected_log(log()))
+        self.assertTrue(unexpected_log(log(level='error')))
+        self.assertTrue(unexpected_log(log(component='other')))
+        self.assertTrue(unexpected_log(log(message='Failed to scrape target')))
+        self.assertTrue(unexpected_log(log(message='connection refused')))
+        self.assertTrue(unexpected_log(log(message='unexpected batch warning')))
+
     def test_base_without_products_has_no_scrape_or_connection_errors(self):
         EmptyKubernetes.requests = []
         EmptyKubernetes.closing.clear()
@@ -313,16 +340,14 @@ class ProfileIntegration(unittest.TestCase):
                     process.wait(timeout=5)
         content = log_path.read_text()
         self.assertEqual(process.returncode, 0, content)
-        errors = [line for line in content.splitlines()
-                  if ('"level":"error"' in line or '"level":"warn"' in line
-                      or 'Failed to scrape' in line or 'connection refused' in line)
-                  and 'alias is deprecated' not in line]
+        errors = [line for line in content.splitlines() if unexpected_log(line)]
         self.assertEqual(errors, [], '\n'.join(errors))
         for namespace in ('ai-test', 'gpu-test'):
             for resource in ('pods', 'services', 'endpoints'):
                 self.assertIn(f'/api/v1/namespaces/{namespace}/{resource}', EmptyKubernetes.requests)
         (self.directory / 'empty-kubernetes-requests.json').write_text(json.dumps(EmptyKubernetes.requests, indent=2) + '\n')
-        print('PASS: base with empty Kubernetes API, 22s after readiness, no scrape/connection errors or static product inputs (existing processor alias warning excluded).', flush=True)
+        print('PASS: empty Kubernetes API for 22s with no scrape or connection errors. '
+              'Known alias and batch processor deprecations excluded.', flush=True)
 
 
 if __name__ == '__main__':

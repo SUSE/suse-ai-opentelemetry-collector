@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,11 +21,20 @@ import (
 const (
 	topologyInstanceType = "suse-ai"
 	topologyStreamID     = "collector"
+	axesInstanceType     = "aifaxes"
 )
+
+// Each full snapshot replaces the previous inventory for its stream. Reject
+// duplicate writers in this process. Separate replicas need distinct streams.
+type streamKey struct{ endpoint, streamID string }
+
+var activeStreams sync.Map
 
 type topologyExporter struct {
 	cfg          *Config
 	accumulator  *topologyAccumulator
+	inventory    *factoryInventory
+	stream       streamKey
 	client       *receiverClient
 	done         chan struct{}
 	cancel       context.CancelFunc
@@ -33,11 +43,14 @@ type topologyExporter struct {
 }
 
 func newTopologyExporter(cfg *Config) *topologyExporter {
-	return &topologyExporter{
-		cfg:         cfg,
-		accumulator: newTopologyAccumulator(cfg.Namespace, cfg.ClusterName, cfg.Retention),
-		done:        make(chan struct{}),
+	e := &topologyExporter{cfg: cfg, done: make(chan struct{})}
+	if profile := cfg.AIFactory; profile != nil {
+		e.inventory = newFactoryInventory(profile, cfg.Retention)
+		e.stream = streamKey{strings.TrimRight(cfg.Endpoint, "/"), profile.StreamID}
+	} else {
+		e.accumulator = newTopologyAccumulator(cfg.Namespace, cfg.ClusterName, cfg.Retention)
 	}
+	return e
 }
 
 func (e *topologyExporter) start(ctx context.Context, host component.Host) error {
@@ -62,6 +75,12 @@ func (e *topologyExporter) start(ctx context.Context, host component.Host) error
 		Type: topologyInstanceType,
 		URL:  topologyStreamID,
 	}
+	if e.inventory != nil {
+		instance = Instance{Type: axesInstanceType, URL: e.stream.streamID}
+		if _, active := activeStreams.LoadOrStore(e.stream, struct{}{}); active {
+			return errors.New("another topology exporter is already writing to this aifaxes stream")
+		}
+	}
 	e.client = newReceiverClient(e.cfg.Endpoint, string(e.cfg.APIKey), instance, httpClient)
 
 	loopCtx, cancel := context.WithCancel(context.Background())
@@ -70,6 +89,7 @@ func (e *topologyExporter) start(ctx context.Context, host component.Host) error
 
 	slog.Info("topology exporter started",
 		"endpoint", e.cfg.Endpoint,
+		"instance", instance,
 		"flush_interval", e.cfg.FlushInterval,
 	)
 	return nil
@@ -93,6 +113,9 @@ func (e *topologyExporter) flushLoop(ctx context.Context) {
 }
 
 func (e *topologyExporter) flush(ctx context.Context) error {
+	if e.inventory != nil {
+		return e.inventory.flush(ctx, e.client)
+	}
 	components, relations := e.accumulator.snapshot()
 	return e.client.send(ctx, components, relations)
 }
@@ -108,6 +131,9 @@ func (e *topologyExporter) shutdown(ctx context.Context) error {
 			return
 		}
 		e.cancel()
+		if e.inventory != nil {
+			defer activeStreams.Delete(e.stream)
+		}
 		defer e.client.httpClient.CloseIdleConnections()
 		select {
 		case <-e.done:

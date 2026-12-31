@@ -2,14 +2,14 @@
 
 A custom [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) distribution built with [OCB](https://opentelemetry.io/docs/collector/custom-collector/) for monitoring SUSE AI infrastructure.
 
-It is based on the **Kubernetes distribution** of the OpenTelemetry Collector, extended with the **Elasticsearch receiver** and an optional legacy **Topology exporter**. The default configuration collects traces, metrics, and logs from GenAI components (Ollama, vLLM, Milvus, Open WebUI, etc.), normalizes their resource attributes, and forwards standard OTLP telemetry to [SUSE Observability](https://www.suse.com/products/observability/) or another OTel backend.
+It is based on the **Kubernetes distribution** of the OpenTelemetry Collector, extended with the **Elasticsearch receiver** and an optional **Topology exporter**. The default configuration collects traces, metrics, and logs from GenAI components (Ollama, vLLM, Milvus, Open WebUI, etc.), normalizes their resource attributes, and forwards standard OTLP telemetry to [SUSE Observability](https://www.suse.com/products/observability/) or another OTel backend.
 
 ## Components
 
 The distribution starts from the [opentelemetry-collector-contrib Kubernetes distribution](https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol-k8s) and adds:
 
 - **Elasticsearch receiver** -- scrapes cluster and node-level metrics from Elasticsearch and OpenSearch instances.
-- **Topology exporter** (custom, in [`topologyexporter/`](topologyexporter/)) -- retained for existing deployments that explicitly enable the legacy receiver API integration. The default configuration uses standard resource telemetry for topology instead.
+- **Topology exporter** (custom, in [`topologyexporter/`](topologyexporter/)) -- supports an opt-in [AI Factory and Offline Evaluation metrics profile](#ai-factory-and-offline-evaluation-topology) and a separate legacy traces integration. The default configuration uses standard resource telemetry for topology.
 
 ### Kubernetes distribution highlights
 
@@ -219,7 +219,68 @@ python3 tests/test_collector.py --collector ./suse-ai-opentelemetry-collector/ot
 
 The integration tests run the actual collector against localhost endpoints and check traces, logs, metric normalization, model aggregation, resource identity, and scraper histograms. They replace Kubernetes discovery/enrichment and the Elasticsearch API input for isolation; deployment RBAC, credentials, and downstream synchronization still require a connected cluster. CI also runs the exporter tests under the generated collector's dependency versions.
 
-The optional topology exporter supports a positive `timeout` (default `10s`), cancels outstanding requests during shutdown, and masks its API key in configuration output and transport errors. Its stream identity is fixed to `suse-ai/collector`; `cluster_name` supplies a metadata label. The removed `instance_url` option is not supported.
+The optional topology exporter supports a positive `timeout` (default `10s`), cancels outstanding requests during shutdown, and masks its API key in configuration output and transport errors. The legacy trace stream is fixed to `suse-ai/collector`. Its `cluster_name` option supplies a metadata label.
+
+## AI Factory and Offline Evaluation topology
+
+The [optional overlay](examples/ai-factory-topology.yaml) adds a read-only
+`metrics/axes` pipeline to the existing OTLP receiver. Route both producers
+through that receiver. Standard OTLP export continues to carry the original
+metrics to the component and relation mappings. The extra pipeline posts
+component snapshots with the same identifiers, names and types, plus domain
+and layer fields. It sends no relations and makes no backend queries.
+
+Supply the receiver's write token as `AIF_TOPOLOGY_API_KEY` through your secret
+manager. Set the base URL, the exact `factory_id` point label and a dedicated
+stream ID. Load the example from the source tree or mount it separately.
+
+```bash
+export AIF_TOPOLOGY_ENDPOINT=https://observability.example.org
+export AIF_FACTORY_ID=north
+export AIF_TOPOLOGY_STREAM_ID=north1
+./suse-ai-opentelemetry-collector/otelcol-custom validate \
+  --config collector-config.yaml --config examples/ai-factory-topology.yaml
+```
+
+Use the same two configuration arguments to run the Collector. The receiver
+must accept `sts-api-key` on `POST /receiver/stsAgent/intake`. The metrics
+profile never sends the token in the URL or follows redirects. Provision a
+matching external topology source and sync separately. The integration type
+is `aifaxes`, the instance URL is the stream ID and the topic is
+`sts_topo_aifaxes_<stream_id>`. The component template consumes `data.name`,
+`typeName`, `layerName`, `layerIdentifier`, `domainName` and optional
+`domainIdentifier`. Keep the type and display name aligned with the OTel
+mappings because the external source can override them during merging.
+
+| Gauge or sum | Components | Domain and layer |
+| --- | --- | --- |
+| `aif_blueprint_info` | AI Factory Blueprint | AI Factory / Blueprints |
+| `aif_workload_info` | AI Workload | AI Factory / Workloads |
+| `aif_component_release_status` | AI Workload component | Target cluster / Releases |
+| `aif_evaluation_cases` | MLflow Experiment, Evaluation Suite, Evaluation Comparison | AI Evaluation / Experiments, Test Suites, Evaluations |
+| `aif_evaluation_exact_match_ratio` | Evaluated Agent Version | AI Evaluation / Agent Versions |
+
+Use one writer per stream across all Collector replicas. The exporter rejects
+duplicate writers to the same endpoint and stream in one process. Use distinct
+streams and sources for independent inventories. Stream IDs use lowercase
+letters, digits and hyphens and must start with a letter or digit. The
+`factory_id` filter selects points within a trusted pipeline. Isolate untrusted
+senders at the receiver.
+
+Each flush combines recent observations across batches, deduplicated by URN.
+The example sets `wait_for_both: true` so the first snapshot requires a live
+component from each inventory. Leave it disabled for a single producer.
+Each component expires after `retention` since the last accepted observation.
+Choose a retention period longer than the slowest producer's refresh interval.
+A release uses `target_cluster_id` for identity and requires one unambiguous
+`cluster_name` for its native domain. Missing, unknown or conflicting cluster
+names suppress that release while those observations remain live.
+
+The exporter refreshes the snapshot every `flush_interval` and once on shutdown.
+After the last component expires it sends an empty snapshot and stops until
+new data arrives. A failed request is retried with the current inventory on
+the next tick. State is in memory. Configure source expiry longer than the
+flush interval to clean up contributions when a writer stops.
 
 ## Architecture
 

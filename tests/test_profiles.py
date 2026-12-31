@@ -201,6 +201,31 @@ class ProfileIntegration(unittest.TestCase):
         self.assertEqual(ordered_count, 375)
         print(f'PASS: {count} profile combinations; pipelines, receivers and extensions preserved.', flush=True)
 
+    def test_ai_factory_topology_preserves_otlp(self):
+        env = dict(self.env, AIF_TOPOLOGY_ENDPOINT='http://127.0.0.1:18081',
+                   AIF_TOPOLOGY_API_KEY='topology-test-only', AIF_FACTORY_ID='north',
+                   AIF_TOPOLOGY_STREAM_ID='inventory-1', OTLP_HTTP_ENDPOINT='https://otlp.example.com')
+
+        def resolved(profiles):
+            result = subprocess.run(self.command('print-config', profiles) + ['--format=yaml'],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(env['AIF_TOPOLOGY_API_KEY'], result.stdout)
+            return yaml.safe_load(result.stdout)
+
+        for profiles in ([], ['otlp-http.yaml']):
+            with self.subTest(profiles=profiles):
+                base = resolved(profiles)
+                self.assertNotIn('topology/axes', base['exporters'])
+                merged = resolved([*profiles, 'examples/ai-factory-topology.yaml'])
+                exporter = merged['exporters'].pop('topology/axes')
+                self.assertEqual(exporter['ai_factory'], {
+                    'factory_id': 'north', 'stream_id': 'inventory-1', 'wait_for_both': True})
+                axes = merged['service']['pipelines'].pop('metrics/axes')
+                self.assertEqual(axes['receivers'], ['otlp'])
+                self.assertEqual(axes['exporters'], ['topology/axes'])
+                self.assertEqual(merged, base)
+
     def test_otlp_http_changes_only_export(self):
         def resolved(profiles, env, transport):
             # print-config validates the merged configuration. Use the fixture key to check the header.

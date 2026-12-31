@@ -1,0 +1,18 @@
+# Load after collector-config.yaml. The existing OTLP receiver also sends
+# metrics to this read-only pipeline. Use one writer per aifaxes stream.
+exporters:
+  topology/axes:
+    endpoint: ${env:AIF_TOPOLOGY_ENDPOINT}
+    api_key: ${env:AIF_TOPOLOGY_API_KEY}
+    ai_factory:
+      factory_id: ${env:AIF_FACTORY_ID}
+      stream_id: ${env:AIF_TOPOLOGY_STREAM_ID}
+      wait_for_both: true
+    flush_interval: 1m
+    retention: 15m
+
+service:
+  pipelines:
+    metrics/axes:
+      receivers: [otlp]
+      exporters: [topology/axes]
